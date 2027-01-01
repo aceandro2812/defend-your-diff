@@ -1,9 +1,10 @@
 use crate::{
-    ACCENT, ACCENT_BG, ACCENT_BORDER, BG_CARD, BG_SUNKEN, BORDER, INFO_BG, INFO_BORDER, INFO_FG,
-    RECORD_BG, RECORD_BORDER, RECORD_FG, TEXT_MUTED, TEXT_PRIMARY, WARN_BG, WARN_BORDER, WARN_FG,
-    card, heading, pill, preferences::ReplyMode, primary_button, section_label,
+    badge, icons,
+    preferences::ReplyMode,
+    primary_button, section_label,
+    theme::{Palette, ThemeMode, sunken_well, surface_card},
 };
-use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
+use eframe::egui::{self, Margin, RichText, Stroke};
 use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 use std::os::windows::{fs::MetadataExt, process::CommandExt};
@@ -44,6 +45,7 @@ enum Update {
 
 pub struct Setup {
     settings: Settings,
+    theme_mode: ThemeMode,
     reply_mode: ReplyMode,
     reply_error: Option<String>,
     repositories: Vec<Repository>,
@@ -173,17 +175,17 @@ fn install(
         .to_owned())
 }
 
-fn status_badge(ui: &mut egui::Ui, status: &str) {
+fn status_badge(ui: &mut egui::Ui, palette: &Palette, status: &str) {
     match status {
-        "Hook enabled" => pill(ui, "Hook enabled", ACCENT, ACCENT_BG, ACCENT_BORDER),
-        "Queued" => pill(ui, "Queued", INFO_FG, INFO_BG, INFO_BORDER),
-        "Ready" => pill(ui, "Ready", TEXT_MUTED, BG_SUNKEN, BORDER),
-        _ => pill(ui, "Needs attention", RECORD_FG, RECORD_BG, RECORD_BORDER),
+        "Hook enabled" => badge(ui, "Hook enabled", palette.accent, palette.accent_soft),
+        "Queued" => badge(ui, "Queued", palette.info, palette.info_soft),
+        "Ready" => badge(ui, "Ready", palette.ink_muted, palette.sunken),
+        _ => badge(ui, "Needs attention", palette.danger, palette.danger_soft),
     }
 }
 
 impl Setup {
-    pub fn new(storage: Option<&dyn eframe::Storage>) -> Self {
+    pub fn new(storage: Option<&dyn eframe::Storage>, theme_mode: ThemeMode) -> Self {
         let mut settings: Settings = storage
             .and_then(|storage| eframe::get_value(storage, "settings"))
             .unwrap_or_default();
@@ -192,6 +194,7 @@ impl Setup {
         }
         Self {
             settings,
+            theme_mode,
             reply_mode: ReplyMode::load(),
             reply_error: None,
             repositories: Vec::new(),
@@ -247,6 +250,7 @@ impl eframe::App for Setup {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let palette = Palette::for_mode(self.theme_mode);
         if let Some(receiver) = &self.updates {
             while let Ok(update) = receiver.try_recv() {
                 match update {
@@ -295,19 +299,64 @@ impl eframe::App for Setup {
         let busy = self.updates.is_some();
         let valid_agent = Path::new(&self.settings.agent).is_absolute()
             && Path::new(&self.settings.agent).is_file();
-        let selected_count = self
-            .repositories
-            .iter()
-            .filter(|repo| repo.selected)
-            .count();
+        let selected_count = self.repositories.iter().filter(|repo| repo.selected).count();
+
+        // Clean top header bar with brand mark, policy badge, and theme toggle
+        egui::TopBottomPanel::top("setup_header")
+            .frame(
+                egui::Frame::new()
+                    .fill(palette.surface)
+                    .stroke(Stroke::new(1.0_f32, palette.divider))
+                    .inner_margin(Margin::symmetric(18, 11)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    icons::shield_check(ui, 20.0, palette.accent);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(
+                            RichText::new("Defend Your Diff")
+                                .size(14.5)
+                                .strong()
+                                .color(palette.ink),
+                        );
+                        ui.label(
+                            RichText::new("Configure push reviews for local Git repositories")
+                                .size(11.5)
+                                .color(palette.ink_muted),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icons::theme_toggle_button(
+                            ui,
+                            self.theme_mode == ThemeMode::Dark,
+                            palette.ink_secondary,
+                            palette.surface_hover,
+                            palette.divider,
+                        )
+                        .clicked()
+                        {
+                            let next = self.theme_mode.toggle();
+                            self.theme_mode = next;
+                            let _ = next.save();
+                            Palette::for_mode(next).apply(ctx);
+                        }
+                        if self.settings.block {
+                            badge(ui, "Block mode", palette.warn, palette.warn_soft);
+                        } else {
+                            badge(ui, "Warn mode", palette.info, palette.info_soft);
+                        }
+                    });
+                });
+            });
 
         // Pinned bottom bar: status + primary action always visible
         egui::TopBottomPanel::bottom("setup_footer")
             .frame(
                 egui::Frame::new()
-                    .fill(BG_CARD)
-                    .stroke(Stroke::new(1.0_f32, BORDER))
-                    .inner_margin(Margin::symmetric(16, 10)),
+                    .fill(palette.surface)
+                    .stroke(Stroke::new(1.0_f32, palette.divider))
+                    .inner_margin(Margin::symmetric(18, 11)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -315,28 +364,31 @@ impl eframe::App for Setup {
                         ui.spinner();
                     }
                     if !self.status.is_empty() {
-                        ui.label(RichText::new(&self.status).color(
-                            if self.status.contains("more than 10,000")
-                                || self.status.contains("No such")
-                            {
-                                WARN_FG
-                            } else {
-                                ACCENT
-                            },
-                        ));
+                        let color = if self.status.contains("more than 10,000")
+                            || self.status.contains("No such")
+                        {
+                            palette.warn
+                        } else {
+                            palette.accent
+                        };
+                        ui.label(RichText::new(&self.status).size(12.5).color(color));
                     } else if !valid_agent {
                         ui.label(
                             RichText::new("Select a valid Antigravity executable in Settings.")
-                                .color(WARN_FG),
+                                .size(12.0)
+                                .color(palette.warn),
                         );
                     } else if self.repositories.is_empty() {
                         ui.label(
                             RichText::new("Choose a project folder to discover repositories.")
-                                .color(TEXT_MUTED),
+                                .size(12.0)
+                                .color(palette.ink_muted),
                         );
                     } else {
                         ui.label(
-                            RichText::new(format!("{selected_count} selected")).color(TEXT_MUTED),
+                            RichText::new(format!("{selected_count} selected"))
+                                .size(12.0)
+                                .color(palette.ink_muted),
                         );
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -345,8 +397,13 @@ impl eframe::App for Setup {
                         } else {
                             "Enable selected hooks".into()
                         };
-                        if primary_button(ui, &label, !busy && valid_agent && selected_count > 0)
-                            .clicked()
+                        if primary_button(
+                            ui,
+                            &palette,
+                            &label,
+                            !busy && valid_agent && selected_count > 0,
+                        )
+                        .clicked()
                         {
                             self.apply(ctx.clone());
                         }
@@ -355,38 +412,25 @@ impl eframe::App for Setup {
             });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(crate::BG_CANVAS).inner_margin(Margin::symmetric(16, 12)))
+            .frame(
+                egui::Frame::new()
+                    .fill(palette.canvas)
+                    .inner_margin(Margin::symmetric(18, 14)),
+            )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        // Header
-                        ui.horizontal(|ui| {
-                            heading(ui, "Defend Your Diff");
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if self.settings.block {
-                                    pill(ui, "Block mode", WARN_FG, WARN_BG, WARN_BORDER);
-                                } else {
-                                    pill(ui, "Warn mode", INFO_FG, INFO_BG, INFO_BORDER);
-                                }
-                            });
-                        });
-                        ui.label(
-                            RichText::new("Configure push reviews for local Git repositories.")
-                                .color(TEXT_MUTED),
-                        );
-                        ui.add_space(6.0);
-
-                        // Project folder selection card
+                        // Project folder selection
                         ui.add_enabled_ui(!busy, |ui| {
-                            card(ui, BG_CARD, BORDER, 12, |ui| {
-                                section_label(ui, "PROJECT FOLDER");
-                                ui.add_space(2.0);
+                            surface_card(ui, &palette, 14, |ui| {
+                                section_label(ui, &palette, "PROJECT FOLDER");
+                                ui.add_space(4.0);
                                 let controls_width = 166.0;
                                 let input_width = (ui.available_width() - controls_width).max(160.0);
                                 ui.horizontal(|ui| {
                                     let response = ui.add_sized(
-                                        [input_width, 26.0],
+                                        [input_width, 28.0],
                                         egui::TextEdit::singleline(&mut self.settings.root)
                                             .hint_text("Path to folder containing Git repositories"),
                                     );
@@ -416,26 +460,26 @@ impl eframe::App for Setup {
                             });
                         });
 
-                        ui.add_space(6.0);
+                        ui.add_space(12.0);
 
-                        // Discovered repositories section
+                        // Discovered repositories
                         ui.horizontal(|ui| {
-                            section_label(ui, "REPOSITORIES");
+                            section_label(ui, &palette, "REPOSITORIES");
                             if !self.repositories.is_empty() {
                                 ui.label(
-                                    RichText::new(format!("({} found)", self.repositories.len()))
-                                        .size(12.0)
-                                        .color(TEXT_MUTED),
+                                    RichText::new(format!("{} found", self.repositories.len()))
+                                        .size(11.0)
+                                        .color(palette.ink_muted),
                                 );
                             }
                         });
                         if self.repositories.is_empty() {
-                            card(ui, BG_SUNKEN, BORDER, 12, |ui| {
+                            sunken_well(ui, &palette, 14, |ui| {
                                 ui.label(
                                     RichText::new(
                                         "No repositories listed yet. Enter a folder above and click Scan.",
                                     )
-                                    .color(TEXT_MUTED),
+                                    .color(palette.ink_muted),
                                 );
                             });
                         } else {
@@ -448,33 +492,30 @@ impl eframe::App for Setup {
                                         .to_string_lossy()
                                         .into_owned();
                                     let full_path = repo.path.display().to_string();
-                                    card(ui, BG_CARD, BORDER, 10, |ui| {
-                                        // Top row: checkbox + repo name + status badge
+                                    surface_card(ui, &palette, 12, |ui| {
                                         ui.horizontal(|ui| {
                                             ui.checkbox(
                                                 &mut repo.selected,
-                                                RichText::new(&name).strong().color(TEXT_PRIMARY),
+                                                RichText::new(&name).strong().color(palette.ink),
                                             )
                                             .on_hover_text(&full_path);
                                             ui.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
                                                 |ui| {
-                                                    status_badge(ui, &repo.status);
+                                                    status_badge(ui, &palette, &repo.status);
                                                 },
                                             );
                                         });
-                                        // Show error detail when status isn't one of the short pills
                                         if !matches!(
                                             repo.status.as_str(),
                                             "Ready" | "Queued" | "Hook enabled"
                                         ) {
                                             ui.label(
                                                 RichText::new(&repo.status)
-                                                    .small()
-                                                    .color(RECORD_FG),
+                                                    .size(11.5)
+                                                    .color(palette.danger),
                                             );
                                         }
-                                        // Compact requirement selection row
                                         ui.push_id(&repo.path, |ui| {
                                             ui.horizontal_wrapped(|ui| {
                                                 let spec_label = match &repo.requirements {
@@ -488,20 +529,15 @@ impl eframe::App for Setup {
                                                             .display()
                                                     ),
                                                     RequirementChoice::Clear => {
-                                                        "Spec: none (behavior-only)".to_string()
+                                                        "Spec: behavior-only".to_string()
                                                     }
                                                 };
-                                                egui::Frame::new()
-                                                    .fill(BG_SUNKEN)
-                                                    .corner_radius(CornerRadius::same(4))
-                                                    .inner_margin(Margin::symmetric(7, 2))
-                                                    .show(ui, |ui| {
-                                                        ui.label(
-                                                            RichText::new(spec_label)
-                                                                .small()
-                                                                .color(TEXT_MUTED),
-                                                        );
-                                                    });
+                                                badge(
+                                                    ui,
+                                                    &spec_label,
+                                                    palette.ink_secondary,
+                                                    palette.sunken,
+                                                );
                                                 if ui
                                                     .small_button("Choose requirements…")
                                                     .clicked()
@@ -527,20 +563,30 @@ impl eframe::App for Setup {
                             });
                         }
 
-                        ui.add_space(6.0);
+                        ui.add_space(12.0);
 
-                        // Clearly labeled Settings area
+                        // Clearly labeled Settings card
                         ui.add_enabled_ui(!busy, |ui| {
-                            card(ui, BG_CARD, BORDER, 12, |ui| {
-                                section_label(ui, "SETTINGS");
-                                ui.add_space(4.0);
+                            surface_card(ui, &palette, 14, |ui| {
+                                section_label(ui, &palette, "SETTINGS");
+                                ui.add_space(6.0);
 
                                 // Reply mode
-                                ui.label(RichText::new("Reply mode").strong().color(TEXT_PRIMARY));
+                                ui.label(
+                                    RichText::new("Reply mode").strong().color(palette.ink),
+                                );
                                 let mut reply_mode = self.reply_mode;
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.selectable_value(&mut reply_mode, ReplyMode::Record, "Record");
-                                    ui.selectable_value(&mut reply_mode, ReplyMode::Hybrid, "Hybrid");
+                                    ui.selectable_value(
+                                        &mut reply_mode,
+                                        ReplyMode::Record,
+                                        "Record",
+                                    );
+                                    ui.selectable_value(
+                                        &mut reply_mode,
+                                        ReplyMode::Hybrid,
+                                        "Hybrid",
+                                    );
                                     ui.selectable_value(
                                         &mut reply_mode,
                                         ReplyMode::Text,
@@ -571,24 +617,25 @@ impl eframe::App for Setup {
                                         "Typed answers only. The microphone stays off during reviews."
                                     }
                                 };
-                                ui.label(RichText::new(mode_help).small().color(TEXT_MUTED));
                                 ui.label(
-                                    RichText::new(
-                                        "Applies to the next review window without reinstalling hooks.",
-                                    )
-                                    .small()
-                                    .color(TEXT_MUTED),
+                                    RichText::new(mode_help)
+                                        .size(11.5)
+                                        .color(palette.ink_muted),
                                 );
                                 if let Some(error) = &self.reply_error {
-                                    ui.label(RichText::new(error).small().color(WARN_FG));
+                                    ui.label(
+                                        RichText::new(error).size(11.5).color(palette.warn),
+                                    );
                                 }
 
                                 ui.add_space(6.0);
                                 ui.separator();
                                 ui.add_space(4.0);
 
-                                // Push policy (warn / block)
-                                ui.label(RichText::new("Push policy").strong().color(TEXT_PRIMARY));
+                                // Push policy
+                                ui.label(
+                                    RichText::new("Push policy").strong().color(palette.ink),
+                                );
                                 ui.checkbox(
                                     &mut self.settings.block,
                                     "Block pushes when review fails",
@@ -598,7 +645,11 @@ impl eframe::App for Setup {
                                 } else {
                                     "Warn: reports findings and lets you explicitly continue without a pass receipt."
                                 };
-                                ui.label(RichText::new(policy_help).small().color(TEXT_MUTED));
+                                ui.label(
+                                    RichText::new(policy_help)
+                                        .size(11.5)
+                                        .color(palette.ink_muted),
+                                );
 
                                 ui.add_space(6.0);
                                 ui.separator();
@@ -609,18 +660,12 @@ impl eframe::App for Setup {
                                     ui.label(
                                         RichText::new("Antigravity executable")
                                             .strong()
-                                            .color(TEXT_PRIMARY),
+                                            .color(palette.ink),
                                     );
                                     if valid_agent {
-                                        pill(ui, "Found", ACCENT, ACCENT_BG, ACCENT_BORDER);
+                                        badge(ui, "Found", palette.accent, palette.accent_soft);
                                     } else {
-                                        pill(
-                                            ui,
-                                            "Missing",
-                                            RECORD_FG,
-                                            RECORD_BG,
-                                            RECORD_BORDER,
-                                        );
+                                        badge(ui, "Missing", palette.danger, palette.danger_soft);
                                     }
                                 });
                                 let browse_width = 96.0;
@@ -628,7 +673,7 @@ impl eframe::App for Setup {
                                     (ui.available_width() - browse_width).max(160.0);
                                 ui.horizontal(|ui| {
                                     ui.add_sized(
-                                        [agent_width, 26.0],
+                                        [agent_width, 28.0],
                                         egui::TextEdit::singleline(&mut self.settings.agent)
                                             .hint_text("Absolute path to agy.exe"),
                                     );
@@ -645,13 +690,11 @@ impl eframe::App for Setup {
                                     RichText::new(
                                         "Antigravity may send selected requirements, diff excerpts, and answers to its model provider.",
                                     )
-                                    .small()
-                                    .color(TEXT_MUTED),
+                                    .size(11.0)
+                                    .color(palette.ink_muted),
                                 );
                             });
                         });
-
-                        ui.add_space(6.0);
                     });
             });
     }

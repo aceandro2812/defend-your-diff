@@ -1,7 +1,9 @@
 use crate::{
-    ACCENT, ACCENT_BG, ACCENT_BORDER, BG_CANVAS, BG_CARD, BG_SUNKEN, BORDER, INFO_BG, INFO_BORDER,
-    INFO_FG, RECORD_BG, RECORD_BORDER, RECORD_FG, TEXT_MUTED, TEXT_PRIMARY, WARN_BG, WARN_BORDER,
-    WARN_FG, action_button, card, heading, pill, preferences::ReplyMode, primary_button, voice,
+    badge, icons,
+    preferences::ReplyMode,
+    primary_button, semantic_button,
+    theme::{Palette, ThemeMode, callout, sunken_well, surface_card},
+    voice,
 };
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 use serde::Deserialize;
@@ -17,6 +19,7 @@ use std::{
 
 fn inline_code(
     ui: &egui::Ui,
+    palette: &Palette,
     text: &str,
     size: Option<f32>,
     color: Color32,
@@ -33,12 +36,12 @@ fn inline_code(
         };
         job.append(before, 0.0, egui::TextFormat::simple(normal.clone(), color));
         job.append(
-            code,
+            &format!(" {code} "),
             0.0,
             egui::TextFormat {
-                font_id: egui::FontId::monospace(normal.size * 0.92),
-                color: ACCENT,
-                background: BG_SUNKEN,
+                font_id: egui::FontId::monospace(normal.size * 0.88),
+                color: palette.ink,
+                background: palette.sunken,
                 ..Default::default()
             },
         );
@@ -48,25 +51,19 @@ fn inline_code(
     job
 }
 
-fn render_diff(ui: &mut egui::Ui, diff: &str) {
+fn render_diff(ui: &mut egui::Ui, palette: &Palette, diff: &str) {
     let mono = egui::FontId::monospace(12.5);
     for line in diff.lines() {
         let (color, bg) = if line.starts_with("+++") || line.starts_with("---") {
-            (TEXT_MUTED, Color32::TRANSPARENT)
+            (palette.ink_muted, Color32::TRANSPARENT)
         } else if line.starts_with('+') {
-            (
-                Color32::from_rgb(134, 239, 172),
-                Color32::from_rgba_unmultiplied(34, 90, 64, 90),
-            )
+            (palette.diff_add_fg, palette.diff_add_bg)
         } else if line.starts_with('-') {
-            (
-                Color32::from_rgb(252, 165, 165),
-                Color32::from_rgba_unmultiplied(120, 40, 45, 90),
-            )
+            (palette.diff_del_fg, palette.diff_del_bg)
         } else if line.starts_with("@@") {
-            (INFO_FG, Color32::TRANSPARENT)
+            (palette.info, Color32::TRANSPARENT)
         } else {
-            (TEXT_PRIMARY, Color32::TRANSPARENT)
+            (palette.ink_secondary, Color32::TRANSPARENT)
         };
         let mut job = egui::text::LayoutJob::default();
         job.append(
@@ -132,6 +129,7 @@ pub struct Review {
     context: String,
     coverage: String,
     requirements: Option<String>,
+    theme_mode: ThemeMode,
     reply_mode: ReplyMode,
     typed_fallback: bool,
     answer: String,
@@ -145,7 +143,7 @@ pub struct Review {
 }
 
 impl Review {
-    pub fn new(ctx: egui::Context) -> Self {
+    pub fn new(ctx: egui::Context, theme_mode: ThemeMode) -> Self {
         let (send, incoming) = mpsc::channel();
         thread::spawn(move || {
             for line in io::stdin().lock().lines() {
@@ -166,6 +164,7 @@ impl Review {
             context: String::new(),
             coverage: String::new(),
             requirements: None,
+            theme_mode,
             reply_mode: ReplyMode::load(),
             typed_fallback: false,
             answer: String::new(),
@@ -199,7 +198,7 @@ impl Review {
             Ok(recording) => {
                 self.recording = Some(recording);
                 self.recording_started = Some(Instant::now());
-                self.voice_status = "Microphone active · speak up to 30 seconds".into();
+                self.voice_status = "Listening · up to 30 seconds".into();
             }
             Err(error) => {
                 self.typed_fallback = true;
@@ -236,6 +235,7 @@ impl Review {
 
 impl eframe::App for Review {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let palette = Palette::for_mode(self.theme_mode);
         let mut start_automatically = false;
         loop {
             match self.incoming.try_recv() {
@@ -254,7 +254,7 @@ impl eframe::App for Review {
                             "{workspace}  ·  {}  ·  {head}",
                             r#ref.trim_start_matches("refs/heads/")
                         );
-                        self.coverage = format!("{shown} of {total} hunks");
+                        self.coverage = format!("{shown}/{total} hunks");
                     }
                     if let Message::Loading { requirements, .. } = &message {
                         self.requirements = requirements.clone();
@@ -269,13 +269,7 @@ impl eframe::App for Review {
                         if !start_automatically {
                             self.focus_editor = true;
                         }
-                    } else if matches!(
-                        &message,
-                        Message::Question {
-                            feedback: Some(_),
-                            ..
-                        }
-                    ) {
+                    } else if matches!(&message, Message::Question { feedback: Some(_), .. }) {
                         self.focus_editor = true;
                     }
                     self.grading = false;
@@ -308,7 +302,7 @@ impl eframe::App for Review {
                     self.spoken = true;
                     self.focus_editor = true;
                     self.voice_status =
-                        "Transcript ready. Review and edit the wording before submitting.".into();
+                        "Transcript ready. Check wording before submitting.".into();
                     self.transcription = None;
                 }
                 Ok(Err(error)) => {
@@ -348,38 +342,96 @@ impl eframe::App for Review {
             && !self.answer.trim().is_empty()
             && self.answer.len() <= 4000;
 
-        // Keyboard shortcut: Ctrl+Enter submits the current answer
-        if can_submit
-            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter))
-        {
+        if can_submit && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
             submit_answer = true;
         }
 
-        // Pinned bottom action bar — essential actions always stay visible while content scrolls
+        // Clean top header bar with brand icon, repo context, and Light/Dark toggle
+        egui::TopBottomPanel::top("review_header")
+            .frame(
+                egui::Frame::new()
+                    .fill(palette.surface)
+                    .stroke(Stroke::new(1.0_f32, palette.divider))
+                    .inner_margin(Margin::symmetric(18, 11)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    icons::shield_check(ui, 20.0, palette.accent);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(
+                            RichText::new("Defend Your Diff")
+                                .size(14.5)
+                                .strong()
+                                .color(palette.ink),
+                        );
+                        if !self.context.is_empty() {
+                            ui.label(
+                                RichText::new(&self.context)
+                                    .size(11.5)
+                                    .color(palette.ink_muted),
+                            );
+                        }
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icons::theme_toggle_button(
+                            ui,
+                            self.theme_mode == ThemeMode::Dark,
+                            palette.ink_secondary,
+                            palette.surface_hover,
+                            palette.divider,
+                        )
+                        .clicked()
+                        {
+                            let next = self.theme_mode.toggle();
+                            self.theme_mode = next;
+                            let _ = next.save();
+                            Palette::for_mode(next).apply(ctx);
+                        }
+                        if !self.coverage.is_empty() {
+                            badge(ui, &self.coverage, palette.ink_muted, palette.sunken);
+                        }
+                        if let Some(source) = &self.requirements {
+                            badge(ui, source, palette.info, palette.info_soft);
+                        }
+                    });
+                });
+            });
+
+        // Pinned bottom action bar — essential actions always stay visible
         egui::TopBottomPanel::bottom("review_actions")
             .frame(
                 egui::Frame::new()
-                    .fill(BG_CARD)
-                    .stroke(Stroke::new(1.0_f32, BORDER))
-                    .inner_margin(Margin::symmetric(16, 10)),
+                    .fill(palette.surface)
+                    .stroke(Stroke::new(1.0_f32, palette.divider))
+                    .inner_margin(Margin::symmetric(18, 11)),
             )
             .show(ctx, |ui| {
                 if !self.voice_status.is_empty() {
                     let status_color = if self.recording.is_some() {
-                        RECORD_FG
+                        palette.danger
                     } else if self.spoken {
-                        ACCENT
+                        palette.accent
                     } else if self.transcription.is_some() {
-                        INFO_FG
+                        palette.info
                     } else {
-                        TEXT_MUTED
+                        palette.ink_muted
                     };
-                    ui.label(
-                        RichText::new(&self.voice_status)
-                            .small()
-                            .color(status_color),
-                    );
-                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        if self.recording.is_some() {
+                            icons::mic(ui, 13.0, status_color);
+                        } else if self.spoken {
+                            icons::check_circle(ui, 13.0, status_color, false);
+                        } else if self.transcription.is_some() {
+                            ui.spinner();
+                        }
+                        ui.label(
+                            RichText::new(&self.voice_status)
+                                .size(11.5)
+                                .color(status_color),
+                        );
+                    });
+                    ui.add_space(4.0);
                 }
                 ui.horizontal(|ui| match &self.message {
                     Some(Message::Finished {
@@ -388,21 +440,22 @@ impl eframe::App for Review {
                         report,
                         ..
                     }) => {
-                        if let Some(report) = report
-                            && ui
+                        if let Some(report) = report {
+                            if ui
                                 .button("Open report")
                                 .on_hover_text("Open the Markdown report in Notepad")
                                 .clicked()
-                            && let Err(error) = Command::new("notepad.exe").arg(report).spawn()
-                        {
-                            self.voice_status = error.to_string();
+                                && let Err(error) = Command::new("notepad.exe").arg(report).spawn()
+                            {
+                                self.voice_status = error.to_string();
+                            }
                         }
                         if *warning && ui.button("Cancel push").clicked() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if *passed {
-                                if primary_button(ui, "Continue push", true).clicked() {
+                                if primary_button(ui, &palette, "Continue push", true).clicked() {
                                     if let Err(error) = Self::send(json!({ "confirm": true })) {
                                         self.voice_status =
                                             format!("Could not continue the push: {error}");
@@ -411,12 +464,12 @@ impl eframe::App for Review {
                                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                                 }
                             } else if *warning {
-                                if action_button(
+                                if semantic_button(
                                     ui,
-                                    "Continue push (warn)",
-                                    WARN_FG,
-                                    WARN_BG,
-                                    WARN_BORDER,
+                                    "Continue anyway",
+                                    Color32::WHITE,
+                                    Color32::from_rgb(180, 83, 9),
+                                    None,
                                 )
                                 .on_hover_text("Proceeds with push without saving a pass receipt")
                                 .clicked()
@@ -439,26 +492,26 @@ impl eframe::App for Review {
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if show_editor
-                                && primary_button(ui, "Submit answer", can_submit)
+                                && primary_button(ui, &palette, "Submit answer", can_submit)
                                     .on_hover_text("Submit answer (Ctrl+Enter)")
                                     .clicked()
                             {
                                 submit_answer = true;
                             }
                             if self.recording.is_some() {
-                                if action_button(
+                                if semantic_button(
                                     ui,
                                     "Stop recording",
-                                    RECORD_FG,
-                                    RECORD_BG,
-                                    RECORD_BORDER,
+                                    Color32::WHITE,
+                                    palette.danger,
+                                    None,
                                 )
                                 .clicked()
                                 {
                                     finish_recording = true;
                                 }
                             } else if self.reply_mode.allows_recording() {
-                                let rec_label = if self.spoken {
+                                let label = if self.spoken {
                                     "Record again"
                                 } else {
                                     "Record answer"
@@ -466,11 +519,9 @@ impl eframe::App for Review {
                                 if ui
                                     .add_enabled(
                                         !self.grading && !audio_busy && voice::assets().is_some(),
-                                        egui::Button::new(rec_label),
+                                        egui::Button::new(label),
                                     )
-                                    .on_disabled_hover_text(
-                                        "Requires the local TinyASR model files",
-                                    )
+                                    .on_disabled_hover_text("Requires the local TinyASR model files")
                                     .clicked()
                                 {
                                     start_recording = true;
@@ -484,7 +535,11 @@ impl eframe::App for Review {
                             }
                             if self.grading {
                                 ui.spinner();
-                                ui.label(RichText::new("Checking answer…").small().color(INFO_FG));
+                                ui.label(
+                                    RichText::new("Checking…")
+                                        .size(12.0)
+                                        .color(palette.ink_muted),
+                                );
                             }
                         });
                     }
@@ -496,453 +551,440 @@ impl eframe::App for Review {
                 });
             });
 
+        // Main scrollable content area
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(BG_CANVAS)
-                    .inner_margin(Margin::symmetric(16, 12)),
+                    .fill(palette.canvas)
+                    .inner_margin(Margin::symmetric(18, 16)),
             )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        // Compact header with metadata pills
-                        ui.horizontal_wrapped(|ui| {
-                            heading(ui, "Review your push");
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if !self.coverage.is_empty() {
-                                        pill(ui, &self.coverage, TEXT_MUTED, BG_CARD, BORDER);
-                                    }
-                                    if let Some(source) = &self.requirements {
-                                        pill(ui, source, INFO_FG, INFO_BG, INFO_BORDER);
-                                    }
-                                },
-                            );
-                        });
-                        if !self.context.is_empty() {
-                            ui.label(RichText::new(&self.context).small().color(ACCENT));
-                        }
-                        ui.add_space(6.0);
-
-                        match &self.message {
-                            Some(Message::Requirements {
-                                root,
-                                path,
-                                preview,
-                                error,
-                                ..
-                            }) => {
-                                card(ui, BG_CARD, BORDER, 14, |ui| {
+                    .show(ui, |ui| match &self.message {
+                        Some(Message::Requirements {
+                            root,
+                            path,
+                            preview,
+                            error,
+                            ..
+                        }) => {
+                            surface_card(ui, &palette, 16, |ui| {
+                                ui.horizontal(|ui| {
+                                    icons::file_text(ui, 18.0, palette.info);
                                     ui.label(
                                         RichText::new("Requirements for this review")
-                                            .size(18.0)
+                                            .size(17.0)
                                             .strong()
-                                            .color(TEXT_PRIMARY),
+                                            .color(palette.ink),
                                     );
-                                    if let Some(path) = path {
-                                        ui.label(format!(
-                                            "{path} changed in this push. Confirm to review against the outgoing version."
-                                        ));
-                                    } else {
-                                        ui.label("Choose a committed Markdown specification for this repository, or continue with behavior-only questions.");
-                                    }
+                                });
+                                ui.add_space(4.0);
+                                if let Some(path) = path {
                                     ui.label(
-                                        RichText::new(
-                                            "Selected requirements and diff excerpts may be sent to the reviewer’s model provider.",
-                                        )
-                                        .small()
-                                        .color(TEXT_MUTED),
+                                        RichText::new(format!(
+                                            "{path} changed in this push. Confirm to review against the outgoing version."
+                                        ))
+                                        .color(palette.ink_secondary),
                                     );
-                                    if let Some(preview) = preview {
-                                        ui.add_space(4.0);
-                                        egui::CollapsingHeader::new("Show requirement changes")
-                                            .default_open(true)
-                                            .show(ui, |ui| {
-                                                card(ui, BG_SUNKEN, BORDER, 8, |ui| {
-                                                    egui::ScrollArea::both()
-                                                        .max_height(180.0)
-                                                        .show(ui, |ui| {
-                                                            render_diff(ui, preview);
-                                                        });
-                                                });
-                                            });
-                                    }
-                                    if let Some(error) = error {
-                                        ui.add_space(4.0);
-                                        card(ui, WARN_BG, WARN_BORDER, 8, |ui| {
-                                            ui.label(RichText::new(error).color(WARN_FG));
-                                        });
-                                    }
+                                } else {
+                                    ui.label(
+                                        RichText::new("Choose a committed Markdown specification for this repository, or continue with behavior-only questions.")
+                                            .color(palette.ink_secondary),
+                                    );
+                                }
+                                ui.label(
+                                    RichText::new(
+                                        "Selected requirements and diff excerpts may be sent to the reviewer’s model provider.",
+                                    )
+                                    .size(11.5)
+                                    .color(palette.ink_muted),
+                                );
+                                if let Some(preview) = preview {
                                     ui.add_space(6.0);
-                                    ui.horizontal_wrapped(|ui| {
-                                        let choice = if ui.button("Choose Markdown…").clicked() {
-                                            rfd::FileDialog::new()
-                                                .set_directory(root)
-                                                .add_filter("Markdown", &["md"])
-                                                .pick_file()
-                                                .map(|path| {
-                                                    json!({ "selection": "file", "path": path })
-                                                })
-                                        } else if path.is_some()
-                                            && primary_button(
-                                                ui,
-                                                "Review outgoing requirements",
-                                                true,
-                                            )
-                                            .clicked()
-                                        {
-                                            Some(json!({ "selection": "keep" }))
-                                        } else if path.is_none()
-                                            && primary_button(
-                                                ui,
-                                                "Continue without requirements",
-                                                true,
-                                            )
-                                            .clicked()
-                                        {
-                                            Some(json!({ "selection": "skip" }))
-                                        } else {
-                                            None
-                                        };
-                                        if let Some(choice) = choice {
-                                            match Self::send(choice) {
-                                                Ok(()) => selecting_requirements = true,
-                                                Err(error) => {
-                                                    self.voice_status = error.to_string()
-                                                }
-                                            }
+                                    egui::CollapsingHeader::new("Show requirement changes")
+                                        .default_open(true)
+                                        .show(ui, |ui| {
+                                            sunken_well(ui, &palette, 8, |ui| {
+                                                egui::ScrollArea::both()
+                                                    .max_height(180.0)
+                                                    .show(ui, |ui| {
+                                                        render_diff(ui, &palette, preview);
+                                                    });
+                                            });
+                                        });
+                                }
+                                if let Some(error) = error {
+                                    ui.add_space(6.0);
+                                    callout(ui, palette.warn, palette.warn_soft, |ui| {
+                                        ui.label(RichText::new(error).color(palette.ink));
+                                    });
+                                }
+                                ui.add_space(8.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    let choice = if ui.button("Choose Markdown…").clicked() {
+                                        rfd::FileDialog::new()
+                                            .set_directory(root)
+                                            .add_filter("Markdown", &["md"])
+                                            .pick_file()
+                                            .map(|path| {
+                                                json!({ "selection": "file", "path": path })
+                                            })
+                                    } else if path.is_some()
+                                        && primary_button(
+                                            ui,
+                                            &palette,
+                                            "Review outgoing requirements",
+                                            true,
+                                        )
+                                        .clicked()
+                                    {
+                                        Some(json!({ "selection": "keep" }))
+                                    } else if path.is_none()
+                                        && primary_button(
+                                            ui,
+                                            &palette,
+                                            "Continue without requirements",
+                                            true,
+                                        )
+                                        .clicked()
+                                    {
+                                        Some(json!({ "selection": "skip" }))
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(choice) = choice {
+                                        match Self::send(choice) {
+                                            Ok(()) => selecting_requirements = true,
+                                            Err(error) => self.voice_status = error.to_string(),
                                         }
+                                    }
+                                });
+                            });
+                        }
+                        None | Some(Message::Loading { .. }) => {
+                            surface_card(ui, &palette, 20, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            RichText::new("Preparing your review…")
+                                                .size(15.0)
+                                                .strong()
+                                                .color(palette.ink),
+                                        );
+                                        ui.label(
+                                            RichText::new(
+                                                "Checking outgoing diff hunks against selected requirements.",
+                                            )
+                                            .size(12.0)
+                                            .color(palette.ink_muted),
+                                        );
                                     });
                                 });
-                            }
-                            None | Some(Message::Loading { .. }) => {
-                                card(ui, BG_CARD, BORDER, 18, |ui| {
+                            });
+                        }
+                        Some(Message::Question {
+                            index,
+                            total,
+                            prompt,
+                            file,
+                            diff,
+                            feedback,
+                            requirement,
+                        }) => {
+                            // Calm, elevated Question card (shadow elevation, no neon border)
+                            surface_card(ui, &palette, 16, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    badge(
+                                        ui,
+                                        &format!("Question {index} of {total}"),
+                                        palette.accent,
+                                        palette.accent_soft,
+                                    );
+                                    if let Some(id) =
+                                        requirement.as_ref().filter(|id| !id.is_empty())
+                                    {
+                                        badge(
+                                            ui,
+                                            &format!("Section {id}"),
+                                            palette.info,
+                                            palette.info_soft,
+                                        );
+                                    }
+                                });
+                                ui.add_space(6.0);
+                                ui.label(inline_code(ui, &palette, prompt, Some(18.0), palette.ink));
+                            });
+
+                            // Active recording indicator
+                            if self.recording.is_some() {
+                                ui.add_space(10.0);
+                                let elapsed = self
+                                    .recording_started
+                                    .map(|start| start.elapsed().as_secs_f32())
+                                    .unwrap_or(0.0);
+                                let progress = (elapsed / 30.0).clamp(0.0, 1.0);
+                                callout(ui, palette.danger, palette.danger_soft, |ui| {
+                                    ui.horizontal(|ui| {
+                                        icons::mic(ui, 16.0, palette.danger);
+                                        ui.label(
+                                            RichText::new("Recording")
+                                                .strong()
+                                                .color(palette.danger),
+                                        );
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{:02}:{:02} / 00:30",
+                                                elapsed as u32 / 60,
+                                                elapsed as u32 % 60
+                                            ))
+                                            .monospace()
+                                            .color(palette.ink_secondary),
+                                        );
+                                        ui.label(
+                                            RichText::new("Speak clearly, then stop to edit.")
+                                                .size(12.0)
+                                                .color(palette.ink_muted),
+                                        );
+                                    });
+                                    ui.add_space(5.0);
+                                    ui.add(
+                                        egui::ProgressBar::new(progress)
+                                            .desired_height(4.0)
+                                            .fill(palette.danger)
+                                            .corner_radius(CornerRadius::same(2)),
+                                    );
+                                });
+                            } else if self.transcription.is_some() {
+                                ui.add_space(10.0);
+                                callout(ui, palette.info, palette.info_soft, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.spinner();
                                         ui.label(
-                                            RichText::new("Antigravity is preparing questions…")
-                                                .size(15.0)
-                                                .color(TEXT_PRIMARY),
+                                            RichText::new("Transcribing locally with TinyASR…")
+                                                .strong()
+                                                .color(palette.info),
                                         );
                                     });
-                                    ui.label(
-                                        RichText::new(
-                                            "Analyzing sampled diff hunks and selected requirements.",
-                                        )
-                                        .small()
-                                        .color(TEXT_MUTED),
-                                    );
                                 });
                             }
-                            Some(Message::Question {
-                                index,
-                                total,
-                                prompt,
-                                file,
-                                diff,
-                                feedback,
-                                requirement,
-                            }) => {
-                                // Visually dominant Question card
-                                card(ui, BG_CARD, ACCENT_BORDER, 14, |ui| {
-                                    ui.horizontal_wrapped(|ui| {
-                                        pill(
-                                            ui,
-                                            &format!("QUESTION {index} OF {total}"),
-                                            ACCENT,
-                                            ACCENT_BG,
-                                            ACCENT_BORDER,
-                                        );
-                                        if let Some(id) =
-                                            requirement.as_ref().filter(|id| !id.is_empty())
-                                        {
-                                            pill(
-                                                ui,
-                                                &format!("Section {id}"),
-                                                INFO_FG,
-                                                INFO_BG,
-                                                INFO_BORDER,
-                                            );
-                                        }
-                                    });
-                                    ui.add_space(4.0);
-                                    ui.label(inline_code(
-                                        ui,
-                                        prompt,
-                                        Some(18.5),
-                                        TEXT_PRIMARY,
-                                    ));
-                                });
 
-                                ui.add_space(4.0);
-
-                                // Prominent active recording banner when mic is open
-                                if self.recording.is_some() {
-                                    let elapsed = self
-                                        .recording_started
-                                        .map(|start| start.elapsed().as_secs_f32())
-                                        .unwrap_or(0.0);
-                                    let progress = (elapsed / 30.0).clamp(0.0, 1.0);
-                                    card(ui, RECORD_BG, RECORD_BORDER, 12, |ui| {
+                            // Clarification vs Retry feedback callout
+                            if let Some(feedback) = feedback {
+                                ui.add_space(10.0);
+                                let is_clarification =
+                                    feedback.starts_with("Check the transcript.");
+                                if is_clarification {
+                                    callout(ui, palette.info, palette.info_soft, |ui| {
                                         ui.horizontal(|ui| {
-                                            pill(
-                                                ui,
-                                                "RECORDING",
-                                                RECORD_FG,
-                                                BG_SUNKEN,
-                                                RECORD_BORDER,
-                                            );
+                                            icons::info_circle(ui, 15.0, palette.info);
                                             ui.label(
-                                                RichText::new(format!(
-                                                    "{:02}:{:02} / 00:30",
-                                                    elapsed as u32 / 60,
-                                                    elapsed as u32 % 60
-                                                ))
-                                                .strong()
-                                                .color(RECORD_FG),
-                                            );
-                                            ui.label(
-                                                RichText::new("Speak your answer, then click Stop recording.")
-                                                    .small()
-                                                    .color(TEXT_PRIMARY),
-                                            );
-                                        });
-                                        ui.add_space(4.0);
-                                        ui.add(
-                                            egui::ProgressBar::new(progress)
-                                                .desired_height(5.0)
-                                                .fill(RECORD_FG),
-                                        );
-                                    });
-                                    ui.add_space(4.0);
-                                } else if self.transcription.is_some() {
-                                    card(ui, INFO_BG, INFO_BORDER, 12, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.spinner();
-                                            ui.label(
-                                                RichText::new("Transcribing locally with TinyASR…")
+                                                RichText::new("Clarification · no attempt used")
+                                                    .size(12.0)
                                                     .strong()
-                                                    .color(INFO_FG),
+                                                    .color(palette.info),
                                             );
-                                        });
-                                    });
-                                    ui.add_space(4.0);
-                                }
-
-                                // Distinct Clarification vs Retry Feedback card
-                                if let Some(feedback) = feedback {
-                                    let is_clarification =
-                                        feedback.starts_with("Check the transcript.");
-                                    if is_clarification {
-                                        card(ui, INFO_BG, INFO_BORDER, 12, |ui| {
-                                            ui.horizontal(|ui| {
-                                                pill(
-                                                    ui,
-                                                    "CLARIFICATION · NO ATTEMPT USED",
-                                                    INFO_FG,
-                                                    BG_SUNKEN,
-                                                    INFO_BORDER,
-                                                );
-                                            });
-                                            ui.add_space(3.0);
-                                            ui.label(inline_code(ui, feedback, None, TEXT_PRIMARY));
-                                        });
-                                    } else {
-                                        card(ui, WARN_BG, WARN_BORDER, 12, |ui| {
-                                            ui.horizontal(|ui| {
-                                                pill(
-                                                    ui,
-                                                    "RETRY FEEDBACK",
-                                                    WARN_FG,
-                                                    BG_SUNKEN,
-                                                    WARN_BORDER,
-                                                );
-                                            });
-                                            ui.add_space(3.0);
-                                            ui.label(inline_code(ui, feedback, None, TEXT_PRIMARY));
-                                        });
-                                    }
-                                    ui.add_space(4.0);
-                                }
-
-                                // Answer / Editable Transcript editor
-                                if show_editor {
-                                    let border = if self.spoken {
-                                        ACCENT_BORDER
-                                    } else {
-                                        BORDER
-                                    };
-                                    card(ui, BG_CARD, border, 10, |ui| {
-                                        ui.horizontal(|ui| {
-                                            if self.spoken {
-                                                pill(
-                                                    ui,
-                                                    "EDITABLE TRANSCRIPT",
-                                                    ACCENT,
-                                                    ACCENT_BG,
-                                                    ACCENT_BORDER,
-                                                );
-                                                ui.label(
-                                                    RichText::new(
-                                                        "Fix any misheard words before submitting.",
-                                                    )
-                                                    .small()
-                                                    .color(TEXT_MUTED),
-                                                );
-                                            } else {
-                                                ui.label(
-                                                    RichText::new("Your answer")
-                                                        .small()
-                                                        .strong()
-                                                        .color(TEXT_MUTED),
-                                                );
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        ui.label(
-                                                            RichText::new("Ctrl+Enter to submit")
-                                                                .size(11.0)
-                                                                .color(TEXT_MUTED),
-                                                        );
-                                                    },
-                                                );
-                                            }
                                         });
                                         ui.add_space(2.0);
-                                        let response = ui.add_enabled(
-                                            !self.grading && !audio_busy,
-                                            egui::TextEdit::multiline(&mut self.answer)
-                                                .hint_text(if self.spoken {
-                                                    "Edit your transcript before submitting…"
-                                                } else {
-                                                    "Explain the expected outcome in plain language…"
-                                                })
-                                                .desired_rows(3)
-                                                .desired_width(f32::INFINITY)
-                                                .frame(true),
-                                        );
-                                        if self.focus_editor && !self.grading && !audio_busy {
-                                            response.request_focus();
-                                            self.focus_editor = false;
-                                        }
-                                        let count = self.answer.len();
-                                        if count > 3500 {
+                                        ui.label(inline_code(
+                                            ui,
+                                            &palette,
+                                            feedback,
+                                            Some(13.0),
+                                            palette.ink,
+                                        ));
+                                    });
+                                } else {
+                                    callout(ui, palette.warn, palette.warn_soft, |ui| {
+                                        ui.horizontal(|ui| {
+                                            icons::alert_triangle(ui, 15.0, palette.warn);
                                             ui.label(
-                                                RichText::new(format!("{count} / 4000 characters"))
-                                                    .small()
-                                                    .color(if count > 4000 {
-                                                        RECORD_FG
-                                                    } else {
-                                                        WARN_FG
-                                                    }),
+                                                RichText::new("Needs another look")
+                                                    .size(12.0)
+                                                    .strong()
+                                                    .color(palette.warn),
+                                            );
+                                        });
+                                        ui.add_space(2.0);
+                                        ui.label(inline_code(
+                                            ui,
+                                            &palette,
+                                            feedback,
+                                            Some(13.0),
+                                            palette.ink,
+                                        ));
+                                    });
+                                }
+                            }
+
+                            // Clean Answer / Editable Transcript card
+                            if show_editor {
+                                ui.add_space(10.0);
+                                surface_card(ui, &palette, 14, |ui| {
+                                    ui.horizontal(|ui| {
+                                        if self.spoken {
+                                            icons::mic(ui, 14.0, palette.accent);
+                                            ui.label(
+                                                RichText::new("Editable transcript")
+                                                    .size(12.5)
+                                                    .strong()
+                                                    .color(palette.accent),
+                                            );
+                                            ui.label(
+                                                RichText::new("Check any misheard words before submitting")
+                                                    .size(11.5)
+                                                    .color(palette.ink_muted),
+                                            );
+                                        } else {
+                                            ui.label(
+                                                RichText::new("Your answer")
+                                                    .size(12.5)
+                                                    .strong()
+                                                    .color(palette.ink_secondary),
                                             );
                                         }
-                                    });
-                                    ui.add_space(4.0);
-                                }
-
-                                // Diff evidence kept accessible below without crowding the answer
-                                egui::CollapsingHeader::new(
-                                    RichText::new(format!(
-                                        "Diff evidence · {}",
-                                        file.trim_start_matches("diff --git ")
-                                    ))
-                                    .color(TEXT_MUTED),
-                                )
-                                .default_open(true)
-                                .show(ui, |ui| {
-                                    card(ui, BG_SUNKEN, BORDER, 8, |ui| {
-                                        egui::ScrollArea::both()
-                                            .max_height(150.0)
-                                            .show(ui, |ui| {
-                                                render_diff(ui, diff);
-                                            });
-                                    });
-                                });
-                            }
-                            Some(Message::Finished {
-                                passed,
-                                warning,
-                                message,
-                                report,
-                            }) => {
-                                let (badge, title, fg, bg, border, hint) = if *passed {
-                                    (
-                                        "PASSED",
-                                        "Review passed",
-                                        ACCENT,
-                                        ACCENT_BG,
-                                        ACCENT_BORDER,
-                                        "Click Continue push to proceed with your Git push.",
-                                    )
-                                } else if *warning {
-                                    (
-                                        "FINDINGS · WARN MODE",
-                                        "Review has findings",
-                                        WARN_FG,
-                                        WARN_BG,
-                                        WARN_BORDER,
-                                        if report.is_some() {
-                                            "Open the report, continue without a pass receipt, or cancel the push."
-                                        } else {
-                                            "Continue without a pass receipt or cancel the push."
-                                        },
-                                    )
-                                } else if report.is_some() {
-                                    (
-                                        "BLOCKED",
-                                        "Review ended",
-                                        RECORD_FG,
-                                        RECORD_BG,
-                                        RECORD_BORDER,
-                                        "The push was stopped. Open the report for details before retrying.",
-                                    )
-                                } else {
-                                    (
-                                        "REVIEW ENDED",
-                                        "Review ended",
-                                        RECORD_FG,
-                                        RECORD_BG,
-                                        RECORD_BORDER,
-                                        "Check the Git terminal for the push outcome.",
-                                    )
-                                };
-                                card(ui, bg, border, 16, |ui| {
-                                    pill(ui, badge, fg, BG_SUNKEN, border);
-                                    ui.add_space(4.0);
-                                    ui.label(
-                                        RichText::new(title)
-                                            .size(22.0)
-                                            .strong()
-                                            .color(TEXT_PRIMARY),
-                                    );
-                                    ui.add_space(2.0);
-                                    ui.label(inline_code(ui, message, Some(14.0), TEXT_PRIMARY));
-                                    ui.add_space(6.0);
-                                    ui.label(RichText::new(hint).small().color(TEXT_MUTED));
-                                    if let Some(report) = report {
-                                        ui.add_space(4.0);
-                                        egui::Frame::new()
-                                            .fill(BG_SUNKEN)
-                                            .corner_radius(CornerRadius::same(4))
-                                            .inner_margin(Margin::symmetric(8, 4))
-                                            .show(ui, |ui| {
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
                                                 ui.label(
-                                                    RichText::new(format!(
-                                                        "Report: {}",
-                                                        report.display()
-                                                    ))
-                                                    .small()
-                                                    .color(TEXT_MUTED),
+                                                    RichText::new("Ctrl+Enter")
+                                                        .size(11.0)
+                                                        .color(palette.ink_muted),
                                                 );
-                                            });
+                                            },
+                                        );
+                                    });
+                                    ui.add_space(4.0);
+                                    let response = ui.add_enabled(
+                                        !self.grading && !audio_busy,
+                                        egui::TextEdit::multiline(&mut self.answer)
+                                            .hint_text(if self.spoken {
+                                                "Edit your transcript…"
+                                            } else {
+                                                "Explain the expected outcome in plain language…"
+                                            })
+                                            .desired_rows(3)
+                                            .desired_width(f32::INFINITY),
+                                    );
+                                    if self.focus_editor && !self.grading && !audio_busy {
+                                        response.request_focus();
+                                        self.focus_editor = false;
+                                    }
+                                    let count = self.answer.len();
+                                    if count > 3500 {
+                                        ui.label(
+                                            RichText::new(format!("{count} / 4000 characters"))
+                                                .size(11.0)
+                                                .color(if count > 4000 {
+                                                    palette.danger
+                                                } else {
+                                                    palette.warn
+                                                }),
+                                        );
                                     }
                                 });
                             }
+
+                            // Diff evidence tucked cleanly below
+                            ui.add_space(10.0);
+                            egui::CollapsingHeader::new(
+                                RichText::new(format!(
+                                    "Diff evidence  ·  {}",
+                                    file.trim_start_matches("diff --git ")
+                                ))
+                                .size(12.5)
+                                .color(palette.ink_secondary),
+                            )
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                sunken_well(ui, &palette, 10, |ui| {
+                                    egui::ScrollArea::both()
+                                        .max_height(155.0)
+                                        .show(ui, |ui| {
+                                            render_diff(ui, &palette, diff);
+                                        });
+                                });
+                            });
+                        }
+                        Some(Message::Finished {
+                            passed,
+                            warning,
+                            message,
+                            report,
+                        }) => {
+                            let (accent, soft, title, hint) = if *passed {
+                                (
+                                    palette.accent,
+                                    palette.accent_soft,
+                                    "Review passed",
+                                    "Everything checks out. Click Continue push to finish pushing.",
+                                )
+                            } else if *warning {
+                                (
+                                    palette.warn,
+                                    palette.warn_soft,
+                                    "Findings in warn mode",
+                                    "Review the report, continue without a pass receipt, or cancel the push.",
+                                )
+                            } else {
+                                (
+                                    palette.danger,
+                                    palette.danger_soft,
+                                    "Push blocked",
+                                    "Open the report to see what needs attention before retrying.",
+                                )
+                            };
+                            surface_card(ui, &palette, 20, |ui| {
+                                ui.horizontal(|ui| {
+                                    if *passed {
+                                        icons::check_circle(ui, 28.0, accent, true);
+                                    } else if *warning {
+                                        icons::alert_triangle(ui, 26.0, accent);
+                                    } else {
+                                        icons::x_circle(ui, 26.0, accent);
+                                    }
+                                    ui.add_space(4.0);
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        ui.label(
+                                            RichText::new(title)
+                                                .size(20.0)
+                                                .strong()
+                                                .color(palette.ink),
+                                        );
+                                        ui.label(
+                                            RichText::new(hint)
+                                                .size(12.0)
+                                                .color(palette.ink_muted),
+                                        );
+                                    });
+                                });
+                                ui.add_space(10.0);
+                                callout(ui, accent, soft, |ui| {
+                                    ui.label(inline_code(
+                                        ui,
+                                        &palette,
+                                        message,
+                                        Some(13.5),
+                                        palette.ink,
+                                    ));
+                                });
+                                if let Some(report) = report {
+                                    ui.add_space(10.0);
+                                    sunken_well(ui, &palette, 8, |ui| {
+                                        ui.horizontal(|ui| {
+                                            icons::file_text(ui, 14.0, palette.ink_muted);
+                                            ui.label(
+                                                RichText::new(report.display().to_string())
+                                                    .size(11.5)
+                                                    .monospace()
+                                                    .color(palette.ink_secondary),
+                                            );
+                                        });
+                                    });
+                                }
+                            });
                         }
                     });
             });
@@ -960,7 +1002,7 @@ impl eframe::App for Review {
         if selecting_requirements {
             self.message = None;
         }
-        if submit_answer && !self.answer.trim().is_empty() && self.answer.len() <= 4000 {
+        if submit_answer {
             match Self::send(json!({ "answer": self.answer, "spoken": self.spoken })) {
                 Ok(()) => self.grading = true,
                 Err(error) => self.voice_status = error.to_string(),
