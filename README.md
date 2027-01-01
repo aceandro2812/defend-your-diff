@@ -1,72 +1,111 @@
-# Defend Your Diff
+<h1 align="center">Defend Your Diff</h1>
 
-Defend Your Diff asks the developer to explain a committed change before pushing it.
-Questions focus on what a user, caller, or downstream system should observe. An answer can pass in ordinary language if it explains the expected outcome and any boundary conditions the question asks about.
+<p align="center"><strong>Explain what your change does before you push it.</strong></p>
 
-## Windows desktop preview
+![A Git diff and its requirements pass through a voice review checkpoint before the branch continues.](docs/images/readme-hero.png)
 
-Extract `DefendYourDiff-Windows.zip` and double-click `Install.cmd`. The installer copies the app to your user account and adds a Start menu shortcut. Git and a signed-in Antigravity CLI are needed. The package includes the review engine, its runtime, and English TinyASR models.
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#try-the-port-example">Try the demo</a> ·
+  <a href="#developer-setup">Developer setup</a> ·
+  <a href="ARCHITECTURE.md">Architecture</a>
+</p>
 
-1. Open **Defend Your Diff** and choose a project folder. The app discovers Git repositories below it and lets you select which to configure.
-2. Confirm the Antigravity executable. Choose whether failed reviews should block a push, then click **Enable selected hooks**. The app reports results per repository and preserves unmanaged hooks.
-3. Make and commit a change in a configured repository. Run `git push`. The review window opens while Antigravity generates questions. Type an answer or click **Record answer**, speak, then click **Stop recording**. Check or edit the local transcript before submitting it.
-4. Click **Continue push** after passing. Review windows exit when closed. The manager can stay closed during pushes.
+AI coding agents can produce changes faster than developers can work through their behavior. Defend Your Diff gives the person shipping a change a short review at `git push`. It asks what should happen in concrete scenarios, accepts plain-language answers, and can flag drift from a committed Markdown spec.
 
-Choose **Reply mode** in the main app. **Record** starts the mic when each new question appears. Stop recording to review and edit the transcript, or choose **Type instead**. **Hybrid** offers typing and manual recording. **Text only** keeps the microphone off. Changes apply to the next review window and don't require reinstalling hooks.
+**Windows desktop preview** · **Rust and egui** · **Local TinyASR transcription** · **Antigravity reviewer**
 
-TinyASR uses the on-screen question as a speech-recognition hint. If an unclear phrase might change your answer’s meaning, the grader can ask for one clarification per question without using an attempt.
+## What happens on push
 
-Build the Windows package from source with `powershell -NoProfile -File desktop/Package.ps1`. The preview uses a Rust window rendered with egui and reuses the tested review engine. Antigravity is experimental and can send selected excerpts and confirmed answers to its provider.
+| Git hook | Human review | Push decision |
+| :--- | :--- | :--- |
+| Collects the outgoing diff and selected spec from Git. | Opens the desktop window. Explain the expected behavior by voice or text. | Continue after passing. Review a Markdown report if there are findings. |
 
-### Review against a Markdown spec
+The manager can stay closed during pushes. In **block mode**, review findings stop the push. In **warn mode**, you can explicitly continue after seeing the findings. The Git hook is a local guardrail, and Git’s hook bypass is still available.
 
-Commit a Markdown file such as `requirements.md` in the project. Use **Choose requirements…** next to the repository in setup, then apply the hook. If no preference is saved, the first desktop review offers to choose a file or continue with behavior-only questions. **Use no spec** in setup clears the configured file when you apply the hook.
+## Quick start
 
-The review uses the spec from the outgoing commit. If that push changes the spec, the window shows the requirement diff and asks you to confirm the outgoing version. The reviewer checks the sampled changes against the selected requirements and asks questions about the intended behavior.
+1. Build the preview package using [Developer setup](#developer-setup). Extract `dist/DefendYourDiff-Windows.zip` and double-click `Install.cmd`. It installs for your Windows user and adds a Start menu shortcut. You’ll need Git and a signed-in Antigravity CLI. The package bundles its Node runtime and English TinyASR models.
+2. Open **Defend Your Diff** and choose a project folder. Select the Git repositories to configure, choose a push policy, and click **Enable hooks**. Existing unmanaged hooks are preserved.
+3. Choose a **Reply mode**, make a commit in a configured repo, and run `git push`. Answer the questions and click **Continue push** after passing.
 
-If the review finds implementation drift, an unresolved rule, or a failed answer, **Open report** shows the Markdown report. Reports are stored in the repository’s Git metadata under `defend-your-diff/reports`. The report cites the spec section and sampled hunk. Block mode stops the push. Warn mode lets you explicitly continue and records no pass receipt. No report is added to your outgoing changes.
+| Reply mode | What you’ll see |
+| :--- | :--- |
+| **Record** | The microphone starts when a new question appears. Stop to review and edit the transcript, or choose **Type instead**. |
+| **Hybrid** | Start recording manually or type your answer. This is the default. |
+| **Text only** | Type your answer with the microphone off. |
 
-A preview spec can contain up to 24 KB and 32 Markdown sections. The check is model-assisted and scoped to the collected evidence. For CLI installation, use `--requirements requirements.md` or `--no-requirements`.
+Reply mode changes apply to the next review window. TinyASR uses the question as a recognition hint. You confirm the transcript before grading. If a phrase makes the intended behavior unclear, the grader can ask for one clarification per question without using an attempt.
 
-## CLI development
+## Try the port example
 
-The CLI requires Node 22+ and Git. Its terminal flow and agent-facing push command remain available for testing.
+In a disposable repo, commit a `requirements.md` file and push the baseline to a local test remote before enabling the hook. Then choose that spec next to the repo in setup or in the first review window.
 
-## Run the smoke tests
+```markdown
+# Port configuration
 
-```sh
-npm test
+- If PORT is absent, start on port 8080.
+- If PORT is present but empty, exit with a configuration error.
 ```
 
-The tests create disposable repositories and a local bare remote. They exercise structured reviewer responses, block and warn modes, agent handoff, receipt reuse, and invalidation after an amend.
+Commit an implementation that defaults both cases to `8080` and push again. The review can ask whether an omitted setting and an explicitly empty one should behave the same. A correct answer can still leave an implementation finding if the code diverges from the requirement.
 
-## Exercise the handoff
+**Open report** shows the requirement, the sampled diff hunk, and a next step. Findings distinguish implementation drift, answer mismatches, and unresolved evidence. Reports live under `defend-your-diff/reports` in Git metadata, outside the working tree. A push that also edits the spec shows the requirement diff for confirmation.
 
-Use a disposable clone with an existing branch on a test remote. Run the CLI using its absolute path from the clone. On Windows, substitute the actual workspace path for `DYD` in the examples.
+> [!NOTE]
+> Speech recognition runs locally. The configured reviewer may send selected requirements, diff excerpts, and confirmed answers to its model provider. Assessments are limited to the evidence reviewed.
+
+<details>
+<summary><strong>Requirements file setup and limits</strong></summary>
+
+Select a repo-relative Markdown file committed in the outgoing tree. The preview supports up to 24 KB and 32 sections. **Use no spec** clears the configured file when you apply the hook. CLI users can set `--requirements requirements.md` or `--no-requirements` during installation.
+
+</details>
+
+## Developer setup
+
+The Windows build uses Rust with the MSVC toolchain. Install Node 22+ and Git to build and test from source.
+
+```powershell
+npm.cmd test
+cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path desktop/Cargo.toml
+powershell -NoProfile -File desktop/Package.ps1
+```
+
+The package is written to `dist/DefendYourDiff-Windows.zip`. The Node tests use disposable Git repositories and a bare remote. They cover grading responses, requirement scope, warn and block policies, and receipt invalidation.
+
+<details>
+<summary><strong>Test the CLI and agent handoff</strong></summary>
+
+Use a disposable clone with an existing branch on a test remote. Replace `DYD` with the absolute path to this checkout. Use a small change in a file such as `counter.js` for the deterministic fixture.
 
 ```text
 node DYD/src/cli.js install --mode block --adapter DYD/test/fixture-reviewer.js
 node DYD/src/cli.js doctor
+node DYD/src/cli.js push --head HEAD --remote origin --ref refs/heads/main
 ```
 
-1. Commit a small textual change. Ask the testing agent to run `node DYD/src/cli.js push --head HEAD --remote origin --ref refs/heads/main`. It returns exit code 11 and a JSON review ID. The agent should stop and relay the ID to the developer.
-2. In a human terminal run `node DYD/src/cli.js answer <review-id>`. For the deterministic fixture, answer **Returns zero** and **A count**. Try an incorrect response first to verify retry behavior.
-3. Ask the agent to rerun the same push command. Amend the commit and run it again to verify that a new review is required.
-4. To test the Git-only entry point, create another commit and run `git push origin main` directly in a terminal. Verify the prompt, cancel with `/cancel`, and check the remote branch stays on the prior commit.
-5. Run `node DYD/src/cli.js uninstall` to remove the managed hook.
+The agent-facing push command returns exit code 11 and a review ID when a human answer is needed. From an interactive terminal, run `node DYD/src/cli.js answer <review-id>`. The fixture accepts **Returns zero** and **A count**. Retry the push after passing, then amend the commit to exercise receipt invalidation.
 
-The fixture answers are deterministic and are for disposable repositories. The Git hook preserves existing unmanaged hooks by refusing to overwrite them. For a new branch, pass an explicit `--base refs/remotes/origin/main` at installation if the remote's default-branch tracking ref is unavailable.
+For the terminal hook flow, commit another change and run `git push origin main`. Use `/cancel` to verify the remote ref stays put. Remove the managed hook with `node DYD/src/cli.js uninstall`.
 
-If the destination moves and its new commit is absent locally, fetch the destination branch and retry. The review uses the actual advertised remote commit.
+If a new branch has no remote default-branch tracking ref, set `--base refs/remotes/origin/main` when installing. If the destination moved and its advertised commit is absent locally, fetch that branch and retry.
 
-## Experimental Antigravity adapter
+</details>
 
-Use `install --mode block --agy <absolute-path-to-agy.exe>` to use an installed Antigravity CLI. The adapter uses sandboxed print mode with a structured schema and a temporary review file outside the repository. Use sample code while validating it. The sandbox and plan mode still allow tool capabilities. Antigravity controls model data routing and any session retention.
+<details>
+<summary><strong>Reviewer adapters</strong></summary>
 
-## Experimental Codex adapter
+| Adapter | Setup |
+| :--- | :--- |
+| **Antigravity** | Pass `--agy <absolute-path-to-agy.exe>`. The experimental adapter uses sandboxed print mode, a structured schema, and a temporary review file. Antigravity controls provider routing and session retention. |
+| **Codex** | Pass `--codex <absolute-path-to-codex-executable>`. The experimental adapter runs `codex exec` with a read-only sandbox and structured output. Validate the installed version, authentication, and effective tool permissions on sample code. |
+| **Custom** | Pass `--adapter <trusted-module.js>`. The module receives one JSON object on stdin with `task`, `instruction`, and `data`. See [reviewer.js](src/reviewer.js) for the output schemas for `generate`, `requirements`, and `grade`. |
 
-Install with `--codex <absolute-path-to-codex-executable>` in place of `--adapter`. The prototype invokes `codex exec` in an isolated temporary directory with a read-only sandbox and a structured output schema. Use sample code for this experiment. The behavior of the installed Codex version, authentication, model data flow, and tool isolation still require live verification. TinyASR, the native agent lifecycle hook package, and a direct API adapter are planned in the [specification](SPEC.md) and [architecture](ARCHITECTURE.md).
+</details>
 
-## Try a custom agent adapter
+## Project notes
 
-Pass a trusted JavaScript module to `install --adapter <path>`. It is run outside the repository and receives one JSON object on stdin with `task`, `instruction`, and `data`. For `generate`, return `{"questions":[{"excerpt":1,"prompt":"…","rubric":["…"]}]}` with one or two behavior questions and real excerpt IDs. An empty list signals insufficient evidence to review. For `grade`, return `{"assessments":[true],"feedback":"…"}` with one boolean per rubric item. The CLI validates both responses. A third-party adapter owns the permissions, authentication, and data routing of any agent it invokes.
+- [Technical specification](SPEC.md)
+- [Architecture](ARCHITECTURE.md)
+- [Desktop test findings and benchmark plan](NEXT_ITERATION.md)
