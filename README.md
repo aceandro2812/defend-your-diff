@@ -18,7 +18,7 @@ AI coding agents can produce changes faster than developers can work through the
 
 ## Demo
 
-![Screen recording of Defend Your Diff reviewing an outgoing Git push in its Windows desktop app.](docs/images/defend-your-diff-demo.gif)
+![Windows desktop demo showing Defend Your Diff review an outgoing Git push.](docs/images/defend-your-diff-demo.gif)
 
 ## What happens on push
 
