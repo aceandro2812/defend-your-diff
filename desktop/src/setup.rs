@@ -1,5 +1,9 @@
-use crate::{ACCENT, heading, preferences::ReplyMode};
-use eframe::egui::{self, RichText};
+use crate::{
+    ACCENT, ACCENT_BG, ACCENT_BORDER, BG_CARD, BG_SUNKEN, BORDER, INFO_BG, INFO_BORDER, INFO_FG,
+    RECORD_BG, RECORD_BORDER, RECORD_FG, TEXT_MUTED, TEXT_PRIMARY, WARN_BG, WARN_BORDER, WARN_FG,
+    card, heading, pill, preferences::ReplyMode, primary_button, section_label,
+};
+use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
 use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 use std::os::windows::{fs::MetadataExt, process::CommandExt};
@@ -169,6 +173,15 @@ fn install(
         .to_owned())
 }
 
+fn status_badge(ui: &mut egui::Ui, status: &str) {
+    match status {
+        "Hook enabled" => pill(ui, "Hook enabled", ACCENT, ACCENT_BG, ACCENT_BORDER),
+        "Queued" => pill(ui, "Queued", INFO_FG, INFO_BG, INFO_BORDER),
+        "Ready" => pill(ui, "Ready", TEXT_MUTED, BG_SUNKEN, BORDER),
+        _ => pill(ui, "Needs attention", RECORD_FG, RECORD_BG, RECORD_BORDER),
+    }
+}
+
 impl Setup {
     pub fn new(storage: Option<&dyn eframe::Storage>) -> Self {
         let mut settings: Settings = storage
@@ -238,7 +251,11 @@ impl eframe::App for Setup {
             while let Ok(update) = receiver.try_recv() {
                 match update {
                     Update::Scan(Ok(repos)) => {
-                        self.status = format!("{} repositories found", repos.len());
+                        self.status = if repos.len() == 1 {
+                            "1 repository found".into()
+                        } else {
+                            format!("{} repositories found", repos.len())
+                        };
                         self.repositories = repos;
                         self.updates = None;
                         break;
@@ -274,102 +291,368 @@ impl eframe::App for Setup {
                 }
             }
         }
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space(10.0);
-            heading(ui, "Defend Your Diff");
-            ui.label("Set up a review before you push.");
-            ui.add_space(8.0);
-            let busy = self.updates.is_some();
-            ui.add_enabled_ui(!busy, |ui| {
-                ui.label(RichText::new("Project folder").strong());
+
+        let busy = self.updates.is_some();
+        let valid_agent = Path::new(&self.settings.agent).is_absolute()
+            && Path::new(&self.settings.agent).is_file();
+        let selected_count = self
+            .repositories
+            .iter()
+            .filter(|repo| repo.selected)
+            .count();
+
+        // Pinned bottom bar: status + primary action always visible
+        egui::TopBottomPanel::bottom("setup_footer")
+            .frame(
+                egui::Frame::new()
+                    .fill(BG_CARD)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .inner_margin(Margin::symmetric(16, 10)),
+            )
+            .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.add_sized([320.0, 25.0], egui::TextEdit::singleline(&mut self.settings.root)).changed() {
-                        self.repositories.clear();
+                    if busy {
+                        ui.spinner();
                     }
-                    if ui.button("Browse…").clicked() && let Some(path) = rfd::FileDialog::new().pick_folder() {
-                        self.settings.root = path.to_string_lossy().into_owned();
-                        self.scan(ctx.clone());
+                    if !self.status.is_empty() {
+                        ui.label(RichText::new(&self.status).color(
+                            if self.status.contains("more than 10,000")
+                                || self.status.contains("No such")
+                            {
+                                WARN_FG
+                            } else {
+                                ACCENT
+                            },
+                        ));
+                    } else if !valid_agent {
+                        ui.label(
+                            RichText::new("Select a valid Antigravity executable in Settings.")
+                                .color(WARN_FG),
+                        );
+                    } else if self.repositories.is_empty() {
+                        ui.label(
+                            RichText::new("Choose a project folder to discover repositories.")
+                                .color(TEXT_MUTED),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new(format!("{selected_count} selected")).color(TEXT_MUTED),
+                        );
                     }
-                    if ui.add_enabled(!self.settings.root.trim().is_empty(), egui::Button::new("Scan")).clicked() {
-                        self.scan(ctx.clone());
-                    }
-                });
-                ui.label(RichText::new("Antigravity executable").strong());
-                ui.horizontal(|ui| {
-                    ui.add_sized([410.0, 25.0], egui::TextEdit::singleline(&mut self.settings.agent));
-                    if ui.button("Browse…").clicked() && let Some(path) = rfd::FileDialog::new().add_filter("Executable", &["exe"]).pick_file() {
-                        self.settings.agent = path.to_string_lossy().into_owned();
-                    }
-                });
-                ui.label(RichText::new("Reply mode").strong());
-                let mut reply_mode = self.reply_mode;
-                ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(&mut reply_mode, ReplyMode::Record, "Record");
-                    ui.selectable_value(&mut reply_mode, ReplyMode::Hybrid, "Hybrid");
-                    ui.selectable_value(&mut reply_mode, ReplyMode::Text, "Text only");
-                });
-                if reply_mode != self.reply_mode {
-                    match reply_mode.save() {
-                        Ok(()) => {
-                            self.reply_mode = reply_mode;
-                            self.reply_error = None;
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let label = if selected_count > 0 {
+                            format!("Enable hooks ({selected_count})")
+                        } else {
+                            "Enable selected hooks".into()
+                        };
+                        if primary_button(ui, &label, !busy && valid_agent && selected_count > 0)
+                            .clicked()
+                        {
+                            self.apply(ctx.clone());
                         }
-                        Err(error) => self.reply_error = Some(format!("Could not save reply mode: {error}")),
-                    }
-                }
-                ui.label(match self.reply_mode {
-                    ReplyMode::Record => "Starts the microphone when a new question appears.",
-                    ReplyMode::Hybrid => "Type an answer or start recording when ready.",
-                    ReplyMode::Text => "Type your answers with the microphone off.",
+                    });
                 });
-                if let Some(error) = &self.reply_error {
-                    ui.label(RichText::new(error).color(egui::Color32::LIGHT_YELLOW));
-                }
-                ui.checkbox(&mut self.settings.block, "Block pushes when review fails");
-                ui.label("Antigravity may send selected requirements, diff excerpts, and answers to its model provider.");
             });
-            ui.separator();
-            if busy { ui.spinner(); }
-            ui.label(RichText::new(&self.status).color(ACCENT));
-            let valid_agent = Path::new(&self.settings.agent).is_absolute() && Path::new(&self.settings.agent).is_file();
-            let any = self.repositories.iter().any(|repo| repo.selected);
-            if ui.add_enabled(!busy && valid_agent && any, egui::Button::new("Enable selected hooks")).clicked() {
-                self.apply(ctx.clone());
-            }
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.add_enabled_ui(!busy, |ui| {
-                    for repo in &mut self.repositories {
-                        let name = repo.path.file_name().unwrap_or_default().to_string_lossy();
-                        ui.checkbox(&mut repo.selected, name).on_hover_text(repo.path.display().to_string());
-                        ui.label(RichText::new(&repo.status).small());
-                        ui.push_id(&repo.path, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                if ui.button("Choose requirements…").clicked()
-                                    && let Some(path) = rfd::FileDialog::new().set_directory(&repo.path)
-                                        .add_filter("Markdown", &["md"]).pick_file()
-                                {
-                                    if path.starts_with(&repo.path) {
-                                        repo.requirements = RequirementChoice::File(path);
-                                    } else {
-                                        repo.status = "Choose a Markdown file inside this repository.".into();
-                                    }
-                                }
-                                if ui.button("Use no spec").clicked() {
-                                    repo.requirements = RequirementChoice::Clear;
-                                }
-                                match &repo.requirements {
-                                    RequirementChoice::Keep => {}
-                                    RequirementChoice::File(path) => {
-                                        ui.label(path.strip_prefix(&repo.path).unwrap_or(path).display().to_string());
-                                    }
-                                    RequirementChoice::Clear => { ui.label("Behavior-only review"); }
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(crate::BG_CANVAS).inner_margin(Margin::symmetric(16, 12)))
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        // Header
+                        ui.horizontal(|ui| {
+                            heading(ui, "Defend Your Diff");
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if self.settings.block {
+                                    pill(ui, "Block mode", WARN_FG, WARN_BG, WARN_BORDER);
+                                } else {
+                                    pill(ui, "Warn mode", INFO_FG, INFO_BG, INFO_BORDER);
                                 }
                             });
                         });
-                        ui.separator();
-                    }
-                });
+                        ui.label(
+                            RichText::new("Configure push reviews for local Git repositories.")
+                                .color(TEXT_MUTED),
+                        );
+                        ui.add_space(6.0);
+
+                        // Project folder selection card
+                        ui.add_enabled_ui(!busy, |ui| {
+                            card(ui, BG_CARD, BORDER, 12, |ui| {
+                                section_label(ui, "PROJECT FOLDER");
+                                ui.add_space(2.0);
+                                let controls_width = 166.0;
+                                let input_width = (ui.available_width() - controls_width).max(160.0);
+                                ui.horizontal(|ui| {
+                                    let response = ui.add_sized(
+                                        [input_width, 26.0],
+                                        egui::TextEdit::singleline(&mut self.settings.root)
+                                            .hint_text("Path to folder containing Git repositories"),
+                                    );
+                                    if response.changed() {
+                                        self.repositories.clear();
+                                    }
+                                    let enter_pressed = response.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                    if ui.button("Browse…").clicked()
+                                        && let Some(path) = rfd::FileDialog::new().pick_folder()
+                                    {
+                                        self.settings.root = path.to_string_lossy().into_owned();
+                                        self.scan(ctx.clone());
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            !self.settings.root.trim().is_empty(),
+                                            egui::Button::new("Scan"),
+                                        )
+                                        .clicked()
+                                        || (enter_pressed
+                                            && !self.settings.root.trim().is_empty())
+                                    {
+                                        self.scan(ctx.clone());
+                                    }
+                                });
+                            });
+                        });
+
+                        ui.add_space(6.0);
+
+                        // Discovered repositories section
+                        ui.horizontal(|ui| {
+                            section_label(ui, "REPOSITORIES");
+                            if !self.repositories.is_empty() {
+                                ui.label(
+                                    RichText::new(format!("({} found)", self.repositories.len()))
+                                        .size(12.0)
+                                        .color(TEXT_MUTED),
+                                );
+                            }
+                        });
+                        if self.repositories.is_empty() {
+                            card(ui, BG_SUNKEN, BORDER, 12, |ui| {
+                                ui.label(
+                                    RichText::new(
+                                        "No repositories listed yet. Enter a folder above and click Scan.",
+                                    )
+                                    .color(TEXT_MUTED),
+                                );
+                            });
+                        } else {
+                            ui.add_enabled_ui(!busy, |ui| {
+                                for repo in &mut self.repositories {
+                                    let name = repo
+                                        .path
+                                        .file_name()
+                                        .unwrap_or_default()
+                                        .to_string_lossy()
+                                        .into_owned();
+                                    let full_path = repo.path.display().to_string();
+                                    card(ui, BG_CARD, BORDER, 10, |ui| {
+                                        // Top row: checkbox + repo name + status badge
+                                        ui.horizontal(|ui| {
+                                            ui.checkbox(
+                                                &mut repo.selected,
+                                                RichText::new(&name).strong().color(TEXT_PRIMARY),
+                                            )
+                                            .on_hover_text(&full_path);
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    status_badge(ui, &repo.status);
+                                                },
+                                            );
+                                        });
+                                        // Show error detail when status isn't one of the short pills
+                                        if !matches!(
+                                            repo.status.as_str(),
+                                            "Ready" | "Queued" | "Hook enabled"
+                                        ) {
+                                            ui.label(
+                                                RichText::new(&repo.status)
+                                                    .small()
+                                                    .color(RECORD_FG),
+                                            );
+                                        }
+                                        // Compact requirement selection row
+                                        ui.push_id(&repo.path, |ui| {
+                                            ui.horizontal_wrapped(|ui| {
+                                                let spec_label = match &repo.requirements {
+                                                    RequirementChoice::Keep => {
+                                                        "Spec: keep current".to_string()
+                                                    }
+                                                    RequirementChoice::File(path) => format!(
+                                                        "Spec: {}",
+                                                        path.strip_prefix(&repo.path)
+                                                            .unwrap_or(path)
+                                                            .display()
+                                                    ),
+                                                    RequirementChoice::Clear => {
+                                                        "Spec: none (behavior-only)".to_string()
+                                                    }
+                                                };
+                                                egui::Frame::new()
+                                                    .fill(BG_SUNKEN)
+                                                    .corner_radius(CornerRadius::same(4))
+                                                    .inner_margin(Margin::symmetric(7, 2))
+                                                    .show(ui, |ui| {
+                                                        ui.label(
+                                                            RichText::new(spec_label)
+                                                                .small()
+                                                                .color(TEXT_MUTED),
+                                                        );
+                                                    });
+                                                if ui
+                                                    .small_button("Choose requirements…")
+                                                    .clicked()
+                                                    && let Some(path) = rfd::FileDialog::new()
+                                                        .set_directory(&repo.path)
+                                                        .add_filter("Markdown", &["md"])
+                                                        .pick_file()
+                                                {
+                                                    if path.starts_with(&repo.path) {
+                                                        repo.requirements =
+                                                            RequirementChoice::File(path);
+                                                    } else {
+                                                        repo.status = "Choose a Markdown file inside this repository.".into();
+                                                    }
+                                                }
+                                                if ui.small_button("Use no spec").clicked() {
+                                                    repo.requirements = RequirementChoice::Clear;
+                                                }
+                                            });
+                                        });
+                                    });
+                                }
+                            });
+                        }
+
+                        ui.add_space(6.0);
+
+                        // Clearly labeled Settings area
+                        ui.add_enabled_ui(!busy, |ui| {
+                            card(ui, BG_CARD, BORDER, 12, |ui| {
+                                section_label(ui, "SETTINGS");
+                                ui.add_space(4.0);
+
+                                // Reply mode
+                                ui.label(RichText::new("Reply mode").strong().color(TEXT_PRIMARY));
+                                let mut reply_mode = self.reply_mode;
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.selectable_value(&mut reply_mode, ReplyMode::Record, "Record");
+                                    ui.selectable_value(&mut reply_mode, ReplyMode::Hybrid, "Hybrid");
+                                    ui.selectable_value(
+                                        &mut reply_mode,
+                                        ReplyMode::Text,
+                                        "Text only",
+                                    );
+                                });
+                                if reply_mode != self.reply_mode {
+                                    match reply_mode.save() {
+                                        Ok(()) => {
+                                            self.reply_mode = reply_mode;
+                                            self.reply_error = None;
+                                        }
+                                        Err(error) => {
+                                            self.reply_error = Some(format!(
+                                                "Could not save reply mode: {error}"
+                                            ));
+                                        }
+                                    }
+                                }
+                                let mode_help = match self.reply_mode {
+                                    ReplyMode::Record => {
+                                        "Opens your microphone automatically when each new question appears. Stop to edit the transcript, or choose Type instead."
+                                    }
+                                    ReplyMode::Hybrid => {
+                                        "Shows the text editor immediately and waits for a click on Record answer before opening the microphone."
+                                    }
+                                    ReplyMode::Text => {
+                                        "Typed answers only. The microphone stays off during reviews."
+                                    }
+                                };
+                                ui.label(RichText::new(mode_help).small().color(TEXT_MUTED));
+                                ui.label(
+                                    RichText::new(
+                                        "Applies to the next review window without reinstalling hooks.",
+                                    )
+                                    .small()
+                                    .color(TEXT_MUTED),
+                                );
+                                if let Some(error) = &self.reply_error {
+                                    ui.label(RichText::new(error).small().color(WARN_FG));
+                                }
+
+                                ui.add_space(6.0);
+                                ui.separator();
+                                ui.add_space(4.0);
+
+                                // Push policy (warn / block)
+                                ui.label(RichText::new("Push policy").strong().color(TEXT_PRIMARY));
+                                ui.checkbox(
+                                    &mut self.settings.block,
+                                    "Block pushes when review fails",
+                                );
+                                let policy_help = if self.settings.block {
+                                    "Block: stops the push if review finds drift or an answer fails."
+                                } else {
+                                    "Warn: reports findings and lets you explicitly continue without a pass receipt."
+                                };
+                                ui.label(RichText::new(policy_help).small().color(TEXT_MUTED));
+
+                                ui.add_space(6.0);
+                                ui.separator();
+                                ui.add_space(4.0);
+
+                                // Antigravity executable
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("Antigravity executable")
+                                            .strong()
+                                            .color(TEXT_PRIMARY),
+                                    );
+                                    if valid_agent {
+                                        pill(ui, "Found", ACCENT, ACCENT_BG, ACCENT_BORDER);
+                                    } else {
+                                        pill(
+                                            ui,
+                                            "Missing",
+                                            RECORD_FG,
+                                            RECORD_BG,
+                                            RECORD_BORDER,
+                                        );
+                                    }
+                                });
+                                let browse_width = 96.0;
+                                let agent_width =
+                                    (ui.available_width() - browse_width).max(160.0);
+                                ui.horizontal(|ui| {
+                                    ui.add_sized(
+                                        [agent_width, 26.0],
+                                        egui::TextEdit::singleline(&mut self.settings.agent)
+                                            .hint_text("Absolute path to agy.exe"),
+                                    );
+                                    if ui.button("Browse…").clicked()
+                                        && let Some(path) = rfd::FileDialog::new()
+                                            .add_filter("Executable", &["exe"])
+                                            .pick_file()
+                                    {
+                                        self.settings.agent =
+                                            path.to_string_lossy().into_owned();
+                                    }
+                                });
+                                ui.label(
+                                    RichText::new(
+                                        "Antigravity may send selected requirements, diff excerpts, and answers to its model provider.",
+                                    )
+                                    .small()
+                                    .color(TEXT_MUTED),
+                                );
+                            });
+                        });
+
+                        ui.add_space(6.0);
+                    });
             });
-        });
     }
 }
