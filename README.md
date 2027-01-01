@@ -25,7 +25,7 @@ The manager can stay closed during pushes. In **block mode**, review findings st
 
 ## Quick start
 
-1. Build the preview package using [Developer setup](#developer-setup). Extract `dist/DefendYourDiff-Windows.zip` and double-click `Install.cmd`. It installs for your Windows user and adds a Start menu shortcut. You’ll need Git and a signed-in Antigravity CLI. The package bundles its Node runtime and English TinyASR models.
+1. Download `DefendYourDiff-Setup-x64.exe` from [GitHub Releases](https://github.com/aceandro2812/defend-your-diff/releases) and run it. The per-user installer adds a Start menu shortcut and bundles the Node runtime and English TinyASR models. You’ll need Git and a signed-in Antigravity CLI.
 2. Open **Defend Your Diff** and choose a project folder. Select the Git repositories to configure, choose a push policy, and click **Enable hooks**. Existing unmanaged hooks are preserved.
 3. Choose a **Reply mode**, make a commit in a configured repo, and run `git push`. Answer the questions and click **Continue push** after passing.
 
@@ -64,15 +64,25 @@ Select a repo-relative Markdown file committed in the outgoing tree. The preview
 
 ## Developer setup
 
-The Windows build uses Rust with the MSVC toolchain. Install Node 22+ and Git to build and test from source.
+The Windows x64 build uses Rust with the MSVC toolchain, x64 Node 22+, and Git. Install [Inno Setup 6](https://jrsoftware.org/isdl.php) to compile the installer.
 
 ```powershell
 npm.cmd test
 cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path desktop/Cargo.toml
-powershell -NoProfile -File desktop/Package.ps1
+cargo +stable-x86_64-pc-windows-msvc build --release --locked --manifest-path desktop/Cargo.toml
+powershell -NoProfile -File desktop/Package.ps1 -Installer -SkipBuild
 ```
 
-The package is written to `dist/DefendYourDiff-Windows.zip`. The Node tests use disposable Git repositories and a bare remote. They cover grading responses, requirement scope, warn and block policies, and receipt invalidation.
+Cargo builds `desktop/target/release/defend-your-diff.exe`. The packaging script then bundles the app, runtime, and models into `dist/DefendYourDiff-Setup-x64.exe`. If the Inno Setup compiler is in a custom location, pass `-InnoSetup C:\path\to\ISCC.exe`. Omit `-SkipBuild` to build the app and installer in one command.
+
+For a release, test the installer, tag the matching source commit, and attach `DefendYourDiff-Setup-x64.exe` in [GitHub Releases](https://github.com/aceandro2812/defend-your-diff/releases). Keep `dist/` and `desktop/target/` local. A run without `-Installer` produces the portable ZIP for local testing.
+
+Before uninstalling the desktop app, remove its managed hooks from your configured repositories. From each repository, run this command in PowerShell.
+
+```powershell
+$app = Join-Path $env:LOCALAPPDATA 'Programs\DefendYourDiff'
+& "$app\runtime\node.exe" "$app\engine\cli.js" uninstall
+```
 
 <details>
 <summary><strong>Test the CLI and agent handoff</strong></summary>
