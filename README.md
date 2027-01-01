@@ -6,7 +6,8 @@
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
-  <a href="#try-the-port-example">Try the demo</a> ·
+  <a href="#demo">Demo</a> ·
+  <a href="#try-the-port-example">Try it yourself</a> ·
   <a href="#developer-setup">Developer setup</a> ·
   <a href="ARCHITECTURE.md">Architecture</a>
 </p>
@@ -14,6 +15,10 @@
 AI coding agents can produce changes faster than developers can work through their behavior. Defend Your Diff gives the person shipping a change a short review at `git push`. It asks what should happen in concrete scenarios, accepts plain-language answers, and can flag drift from a committed Markdown spec.
 
 **Windows desktop preview** · **Rust and egui** · **Local TinyASR transcription** · **Antigravity reviewer**
+
+## Demo
+
+![Screen recording of Defend Your Diff reviewing an outgoing Git push in its Windows desktop app.](docs/images/defend-your-diff-demo.gif)
 
 ## What happens on push
 
