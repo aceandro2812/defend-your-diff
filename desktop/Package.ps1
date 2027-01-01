@@ -1,4 +1,9 @@
-param([switch] $SkipBuild, [string] $Toolchain = 'stable-x86_64-pc-windows-msvc')
+param(
+    [switch] $SkipBuild,
+    [switch] $Installer,
+    [string] $InnoSetup,
+    [string] $Toolchain = 'stable-x86_64-pc-windows-msvc'
+)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
 $out = Join-Path $repo 'dist'
@@ -7,6 +12,15 @@ $cargo = (Get-Command cargo -ErrorAction SilentlyContinue).Source
 if (-not $cargo) { $cargo = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe' }
 $node = (Get-Command node -ErrorAction Stop).Source
 $nodeVersion = & $node --version
+if ($Installer -and -not $InnoSetup) {
+    $InnoSetup = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+    if (-not $InnoSetup) {
+        $InnoSetup = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+    }
+}
+if ($Installer -and -not (Test-Path -LiteralPath $InnoSetup -PathType Leaf)) {
+    throw 'Install Inno Setup 6 or pass -InnoSetup with the path to ISCC.exe.'
+}
 if (-not $SkipBuild) {
     & $cargo "+$Toolchain" build --release --locked --manifest-path (Join-Path $PSScriptRoot 'Cargo.toml')
     if ($LASTEXITCODE -ne 0) { throw 'Desktop build failed.' }
@@ -46,5 +60,33 @@ foreach ($asset in $assets) {
     } finally { $inputStream.Dispose() }
 }
 
-Compress-Archive -Path $package -DestinationPath (Join-Path $out 'DefendYourDiff-Windows.zip') -Force
-Write-Output (Join-Path $out 'DefendYourDiff-Windows.zip')
+if ($Installer) {
+    $manifest = Join-Path $PSScriptRoot 'Cargo.toml'
+    $metadataJson = & $cargo "+$Toolchain" metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-msvc --manifest-path $manifest
+    if ($LASTEXITCODE -ne 0) { throw 'Could not collect Rust dependency metadata.' }
+    $metadata = $metadataJson | ConvertFrom-Json
+    $licenses = Join-Path $package 'licenses'
+    New-Item -ItemType Directory -Path $licenses -Force | Out-Null
+    $index = foreach ($dependency in $metadata.packages | Where-Object { $_.source }) {
+        $label = "$($dependency.name)-$($dependency.version)"
+        " - $label | $($dependency.license) | $($dependency.repository)"
+        $dependencyRoot = Split-Path $dependency.manifest_path
+        $notices = Get-ChildItem -LiteralPath $dependencyRoot -File -Recurse |
+            Where-Object { $_.Name -match '^(LICENSE|LICENCE|COPYING|NOTICE)([._-]|$)' }
+        foreach ($notice in $notices) {
+            $relative = $notice.FullName.Substring($dependencyRoot.Length + 1)
+            $destination = Join-Path (Join-Path $licenses $label) $relative
+            New-Item -ItemType Directory -Path (Split-Path $destination) -Force | Out-Null
+            Copy-Item -LiteralPath $notice.FullName -Destination $destination
+        }
+    }
+    $index | Set-Content -Encoding UTF8 (Join-Path $licenses 'Rust dependencies.txt')
+    $appVersion = ($metadata.packages | Where-Object { $_.manifest_path -eq $manifest }).version
+    if (-not $appVersion) { throw 'Could not resolve the desktop version.' }
+    & $InnoSetup "/DAppVersion=$appVersion" (Join-Path $PSScriptRoot 'DefendYourDiff.iss')
+    if ($LASTEXITCODE -ne 0) { throw 'Installer build failed.' }
+    Write-Output (Join-Path $out 'DefendYourDiff-Setup-x64.exe')
+} else {
+    Compress-Archive -Path $package -DestinationPath (Join-Path $out 'DefendYourDiff-Windows.zip') -Force
+    Write-Output (Join-Path $out 'DefendYourDiff-Windows.zip')
+}
