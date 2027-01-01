@@ -1,0 +1,16 @@
+[package]
+name = "defend-your-diff"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cpal = "0.15"
+eframe = { version = "0.33", default-features = false, features = ["glow", "default_fonts", "persistence"] }
+rfd = { version = "0.17", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tinyasr = { git = "https://github.com/dkaraush/tinyasr.git", rev = "82df8aaa266baacd80f54f80459028dd24e55b31" }
+
+[profile.release]
+strip = true
+lto = "thin"

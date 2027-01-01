@@ -2,6 +2,8 @@
 
 > Status: idea only. Nothing is built or tested yet.
 
+See [product positioning and LinkedIn draft](POSITIONING.md), [technical specification](SPEC.md), and [technical architecture](ARCHITECTURE.md).
+
 ## The problem
 
 AI agents can write more code than you carefully read. You can push a change
@@ -12,6 +14,11 @@ that you cannot explain, and find that out in review or in production.
 A `git push` is blocked until you can explain your change out loud. The tool
 reads the diff, asks a few questions about it, listens to your spoken answers
 and then allows or blocks the push.
+
+Both Git and coding-agent hooks lead into the same review. The agent hook
+starts the human handoff before an agent pushes. On a manual push, Git starts
+the configured coding agent in headless mode to generate questions and grade
+answers. A direct API is optional.
 
 ## The demo
 
@@ -57,7 +64,7 @@ enforcement.
 
 | Choice | Options | Trade-off |
 |---|---|---|
-| Grading model | Local (for example through Ollama) or a hosted API | Local keeps code on your machine; hosted is likely better and faster than a CPU-only local model |
+| Grading backend | Installed coding agent by default or an explicit direct API | Reuse the developer's agent setup and authentication. A locally launched agent can still send the selected code and answers to its model provider. |
 | Strictness | Block, or warn only | Blocking makes a better demo; warning is easier to live with |
 | Large diffs | Sample the riskiest parts, or skip | Sampling needs a rule for what is risky |
 
@@ -70,8 +77,8 @@ enforcement.
 - **It is easy to bypass.** It is a self-check, not a security control.
 - **Privacy.** With a hosted model the diff leaves your machine. Say so clearly,
   and do not use it on code you are not allowed to share.
-- **"Offline" claim.** Only speech recognition is local unless the grading model
-  is local too.
+- **"Offline" claim.** TinyASR runs speech recognition locally. Question generation
+  and grading follow the configured agent or API's data path.
 
 ## How to tell if it works
 

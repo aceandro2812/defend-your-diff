@@ -1,0 +1,8 @@
+{
+  "name": "defend-your-diff",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "bin": { "dyd": "./src/cli.js" },
+  "scripts": { "test": "node --test test/push.test.js" }
+}
